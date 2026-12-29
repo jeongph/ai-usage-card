@@ -1,6 +1,10 @@
 import json as _json
 from datetime import date
 from unittest import mock
+
+import pytest
+
+import ai_usage
 from ai_usage import human, record_cost, parse_date, add_usage, render_card, aggregate, upsert, pushed_today, push_gist
 
 
@@ -196,3 +200,76 @@ def test_push_gist_success_writes_last_push(tmp_path):
     cmd = m.call_args.args[0]
     assert cmd[:5] == ["gh", "api", "-X", "PATCH", "/gists/realid"]
     assert "card-text" in m.call_args.kwargs["input"]
+
+
+@pytest.mark.parametrize(("model", "input_output", "cache_read"), [
+    ("claude-fable-5-2", 48.0, 0.20),
+    ("claude-fable-5-1", 60.0, 0.25),
+    ("claude-fable-5", 60.0, 1.00),
+    ("claude-opus-5-6", 24.0, 0.20),
+    ("claude-opus-5-5", 24.0, 0.20),
+    ("claude-opus-5", 30.0, 0.50),
+    ("claude-sonnet-5-6", 12.0, 0.10),
+    ("claude-sonnet-5-5", 12.0, 0.10),
+    ("claude-sonnet-5", 12.0, 0.20),
+    ("claude-haiku-4-5-20251001", 6.0, 0.10),
+])
+def test_record_cost_matches_price_list(model, input_output, cache_read):
+    million = 1_000_000
+    assert record_cost(model, {"input_tokens": million, "output_tokens": million}) == pytest.approx(input_output)
+    assert record_cost(model, {"cache_read_input_tokens": million}) == pytest.approx(cache_read)
+
+
+def test_record_cost_haiku_5_5_depends_on_prompt_length():
+    # 기준 100,000은 캐시까지 합친 프롬프트 길이다
+    short = {"input_tokens": 50_000, "cache_read_input_tokens": 50_000, "output_tokens": 1_000}
+    long = {"input_tokens": 50_001, "cache_read_input_tokens": 50_000, "output_tokens": 1_000}
+    assert record_cost("claude-haiku-5-5", short) == pytest.approx(0.006)
+    assert record_cost("claude-haiku-5-5", long) == pytest.approx(0.0300005)
+
+
+def test_upsert_keeps_larger_day_when_old_logs_are_cleaned_up(tmp_path):
+    data = tmp_path / "data.json"
+    upsert({"2026-07-18": _mk("d", 100, 1.0)}, str(data))
+    store = upsert({"2026-07-18": _mk("d", 40, 0.4), "2026-07-19": _mk("d", 5, 0.1)}, str(data))
+    assert store["days"]["2026-07-18"]["input"] == 100
+    assert store["days"]["2026-07-19"]["input"] == 5
+
+
+@pytest.mark.parametrize("broken", ['{"days": {"2025-01-05": {"input": 1', "[]", '{"days": []}'])
+def test_upsert_keeps_a_copy_of_unreadable_store(tmp_path, capsys, broken):
+    data = tmp_path / "data.json"
+    data.write_text(broken, encoding="utf-8")
+    store = upsert({"2026-07-18": _mk("d", 1, 0.0)}, str(data))
+    copies = list(tmp_path.glob("data.json.corrupt-*"))
+    assert [c.read_text(encoding="utf-8") for c in copies] == [broken]
+    assert list(store["days"]) == ["2026-07-18"]
+    assert "data.json.corrupt-" in capsys.readouterr().err
+
+
+def test_upsert_failed_write_leaves_store_intact(tmp_path):
+    data = tmp_path / "data.json"
+    upsert({"2026-07-18": _mk("d", 1, 0.0)}, str(data))
+    before = data.read_text(encoding="utf-8")
+    with mock.patch("ai_usage.json.dump", side_effect=OSError("disk full")):
+        with pytest.raises(OSError):
+            upsert({"2026-07-19": _mk("d", 1, 0.0)}, str(data))
+    assert data.read_text(encoding="utf-8") == before
+    assert [p.name for p in tmp_path.iterdir()] == ["data.json"]
+
+
+def test_upsert_replaces_days_when_timezone_changes(tmp_path):
+    data = tmp_path / "data.json"
+    data.write_text(_json.dumps({"tz": "Etc/Other", "days": {"2026-07-18": _mk("d", 100, 1.0)}}), encoding="utf-8")
+    store = upsert({"2026-07-18": _mk("d", 40, 0.4)}, str(data))
+    assert store["days"]["2026-07-18"]["input"] == 40
+
+
+def test_push_without_gist_id_says_why(tmp_path, capsys):
+    with mock.patch.multiple("ai_usage", GIST_ID="", LAST_PUSH=str(tmp_path / ".last_push")):
+        with mock.patch("ai_usage.sys.argv", ["ai_usage.py", "--push"]):
+            ai_usage.main()
+        assert "AI_USAGE_GIST_ID not set" in capsys.readouterr().err
+        with mock.patch("ai_usage.sys.argv", ["ai_usage.py", "--push", "--quiet"]):
+            ai_usage.main()
+        assert capsys.readouterr().err == ""

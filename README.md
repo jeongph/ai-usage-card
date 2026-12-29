@@ -52,7 +52,7 @@ Claude Code 토큰 사용량을 집계해 GitHub 프로필에 고정한 Gist에 
 ## 옵션
 
 - 타임존: `src/ai_usage.py` 상단 `TZ_NAME` 수정 (기본 `Asia/Seoul`).
-- 강제 재갱신: `rm ~/ai-usage-card/.last_push && python3 ~/ai-usage-card/src/ai_usage.py --push`
+- 강제 재갱신: `rm -f ~/ai-usage-card/src/.last_push && python3 ~/ai-usage-card/src/ai_usage.py --push`
 - 로그 보관 연장(선택): `~/.claude/settings.json`에 `{ "cleanupPeriodDays": 90 }`.
 
 ## 카드에 표시되는 것
@@ -71,7 +71,9 @@ Claude Code 토큰 사용량을 집계해 GitHub 프로필에 고정한 Gist에 
 
 - **토큰** = `input + output + cache_creation + cache_read` (ccusage, ai-token-monitor와 동일한 정의).
 - **중복 제거**: 재시도, 분기, 서브에이전트 replay로 생기는 중복 레코드는 `message.id + requestId`로 제거.
-- **비용**: 모델별 정가(list price)와 캐시 배수(cache write 1.25~2×, cache read 0.1×)로 환산.
+- **비용**: 모델별 정가(list price)와 캐시 배수(cache write 1.25~2×, cache read는 모델에 따라 0.025~0.1×)로 환산.
+
+누적 집계는 `src/data.json`에 저장합니다. 이 파일을 읽지 못하면 `src/data.json.corrupt-<시각>`으로 옮기고 남아 있는 로그로 새로 집계합니다. 합계가 갑자기 줄었다면 이 파일이 있는지 확인하세요.
 
 ## 개발
 

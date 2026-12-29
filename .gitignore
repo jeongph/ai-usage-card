@@ -1,5 +1,6 @@
 # 개인 사용량 데이터와 산출물 (배포본에 포함하지 않음)
 data.json
+data.json.*
 card.txt
 .last_push
 
